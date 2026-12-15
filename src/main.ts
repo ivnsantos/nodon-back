@@ -62,7 +62,13 @@ async function createApp() {
     const expressApp = express();
     
     // Aumentar limite de tamanho do body para suportar imagens base64 (50MB)
-    expressApp.use(express.json({ limit: '50mb' }));
+    expressApp.use(express.json({
+      limit: '50mb',
+      // A assinatura da Meta é calculada sobre o corpo original, byte a byte
+      verify: (req: any, _res: any, buf: Buffer) => {
+        if (req.originalUrl?.startsWith('/api/whatsapp/webhook')) req.rawBody = buf;
+      },
+    }));
     expressApp.use(express.urlencoded({ extended: true, limit: '50mb' }));
     
     const app = await NestFactory.create(AppModule, new ExpressAdapter(expressApp));

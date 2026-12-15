@@ -30,6 +30,7 @@ import { PastasPacienteModule } from './pastas-paciente/pastas-paciente.module';
 import { NecessidadesModule } from './necessidades/necessidades.module';
 import { AdminModule } from './admin/admin.module';
 import { EvolucaoPacienteModule } from './evolucao-paciente/evolucao-paciente.module';
+import { WhatsAppChatModule } from './whatsapp-chat/whatsapp-chat.module';
 
 @Module({
   imports: [
@@ -76,6 +77,7 @@ import { EvolucaoPacienteModule } from './evolucao-paciente/evolucao-paciente.mo
     NecessidadesModule,
     AdminModule,
     EvolucaoPacienteModule,
+    WhatsAppChatModule,
   ],
 })
 export class AppModule implements OnModuleInit {

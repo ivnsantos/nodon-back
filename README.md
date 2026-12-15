@@ -109,3 +109,25 @@ private asaasApiUrl = 'https://api.asaas.com/api/v3'; // Produção
 - Integração completa com Asaas
 - Armazena dados do cartão de crédito (tokenizado)
 
+
+## Chat da NODON no WhatsApp (Meta Cloud API)
+
+**Regra: o chat do site e o WhatsApp são a mesma NODON.** Usam a mesma IA (`ChatService`), o mesmo histórico e as mesmas interações grátis. Mudou o fluxo do chat no site, mude em `src/whatsapp-chat/`.
+
+1. Na Meta, aponte o webhook para `https://nodon-back.vercel.app/api/whatsapp/webhook` e assine o campo `messages`.
+2. Configure as variáveis abaixo na Vercel e publique de novo.
+
+| Variável | O que é |
+| --- | --- |
+| `WHATSAPP_MODO` | `meta` liga o canal. Sem ela, nada é enviado nem recebido |
+| `WHATSAPP_TOKEN` | Token permanente do usuário do sistema (`whatsapp_business_messaging`) |
+| `WHATSAPP_NUMERO_ID` | Phone Number ID |
+| `WHATSAPP_NUMERO` | Número público com DDI, para os links do site (ex.: 5511999999999) |
+| `WHATSAPP_SEGREDO_APP` | App Secret: confere a assinatura de cada webhook |
+| `WHATSAPP_TOKEN_VERIFICACAO` | Texto inventado por você, igual ao cadastrado no webhook |
+| `WHATSAPP_API_VERSAO` | Opcional. Padrão `v24.0` |
+| `WHATSAPP_SITE_URL` | Opcional. Padrão `https://www.nodon.com.br` |
+
+Fora de produção e com o canal em sandbox, `POST /api/whatsapp/simular` (`{ "telefone", "texto" }`) conversa sem a Meta.
+Comandos: `NOVO` começa outra conversa, `PLANOS` mostra os planos, `SAIR` para as mensagens e `VOLTAR` retoma.
+Os avisos por template (anamnese, agenda, códigos) continuam em `src/whatsapp/`, pela `WHATSAPP_API_URL`.
