@@ -24,8 +24,17 @@ export class ValidateResourceAccessGuard implements CanActivate {
 
     // Verificar header x-cliente-master-id (case-insensitive)
     const clienteMasterIdHeaderRaw = request.headers['x-cliente-master-id'] || request.headers['X-Cliente-Master-Id'];
-    const clienteMasterIdHeader = clienteMasterIdHeaderRaw ? String(clienteMasterIdHeaderRaw).trim() : null;
+    let clienteMasterIdHeader = clienteMasterIdHeaderRaw ? String(clienteMasterIdHeaderRaw).trim() : null;
     
+    // Conta grátis e plano só chat mandam o id do próprio usuário: vale o Cliente Master dele
+    if (clienteMasterIdHeader && clienteMasterIdHeader === String(user.id)) {
+      const proprio = user.clientesMasterIds?.[0] ?? (await this.clientesMasterService.findByUserId(user.id))[0]?.id;
+      if (proprio) {
+        clienteMasterIdHeader = String(proprio);
+        request.headers['x-cliente-master-id'] = clienteMasterIdHeader;
+      }
+    }
+
     if (clienteMasterIdHeader && clienteMasterIdHeader.length > 0) {
       console.log('🔍 ValidateResourceAccessGuard - Verificando acesso:', {
         userId: user.id,

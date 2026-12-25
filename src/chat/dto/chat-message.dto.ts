@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsArray, IsBoolean } from 'class-validator';
 
 export class ChatMessageDto {
   @IsString()
@@ -25,6 +25,10 @@ export class ChatMessageDto {
   @IsOptional()
   @IsString()
   audio?: string; // URL ou base64 do áudio
+
+  @IsOptional()
+  @IsBoolean()
+  voz?: boolean; // Conversa por voz: a resposta também vem falada
 }
 
 export class ChatResponseDto {

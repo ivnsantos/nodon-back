@@ -8,6 +8,7 @@ import {
   JoinColumn,
 } from 'typeorm';
 import { ClienteMaster } from '../../users/entities/cliente-master.entity';
+import { AnotacaoPasta } from './anotacao-pasta.entity';
 import { UserBase } from '../../users/entities/user-base.entity';
 
 export enum CategoriaAnotacao {
@@ -61,6 +62,18 @@ export class Anotacao {
 
   @Column({ name: 'cor', type: 'varchar', length: 7, default: '#FFE082' })
   cor: string;
+
+  @Column({ name: 'pasta_id', type: 'uuid', nullable: true })
+  pastaId: string | null;
+
+  // Apagar a pasta deixa as anotações dela "sem pasta"
+  @ManyToOne(() => AnotacaoPasta, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'pasta_id' })
+  pasta: AnotacaoPasta | null;
+
+  // Ids de fotos da galeria, na ordem. Apagar a anotação não apaga a foto.
+  @Column({ name: 'fotos', type: 'jsonb', nullable: true })
+  fotos: string[] | null;
 
   @Column({ name: 'ativo', type: 'boolean', default: true })
   ativo: boolean;

@@ -1,6 +1,7 @@
 import { Controller, Post, Body, UseGuards, Res, Get, Query, Request, Param, Inject, forwardRef, ForbiddenException, Headers } from '@nestjs/common';
 import type { Response } from 'express';
 import { ChatService } from './chat.service';
+import { abrirFala, FALADO, Fala, PESO_DA_VOZ, semFala } from './voz';
 import { ChatMessageDto, ChatResponseDto } from './dto/chat-message.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AssinaturasService } from '../assinaturas/assinaturas.service';
@@ -165,6 +166,21 @@ export class ChatController {
     let conversationId = chatMessageDto.conversationId;
     const clienteMasterId = chatMessageDto.clienteMasterId;
 
+    const enviar = (dado: any) => {
+      if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(dado)}\n\n`);
+    };
+    let fala: Fala | null = null;
+    res.on('close', () => fala?.fechar());
+    // A resposta escrita já foi: espera a fala acabar, desconta do plano e encerra
+    const encerrar = async () => {
+      if (fala) {
+        const { ok, tokens } = await fala.terminar();
+        if (tokens) await this.chatService.somarTokens(conversationId!, tokens * PESO_DA_VOZ).catch((e) => console.error('[voz] tokens:', e.message));
+        enviar({ type: 'som-fim', ok });
+      }
+      res.end();
+    };
+
     try {
       // Validar que tem pelo menos uma entrada (mensagem, áudio ou imagem)
       if (!chatMessageDto.message && !chatMessageDto.audio && (!chatMessageDto.images || chatMessageDto.images.length === 0)) {
@@ -208,6 +224,24 @@ export class ChatController {
         }
       }
 
+      // Conversa por voz: ouve antes de criar a conversa, para barulho não virar pergunta
+      let ouvido: string | undefined;
+      if (chatMessageDto.voz) {
+        if (chatMessageDto.audio) {
+          ouvido = (await this.chatService.transcribeAudio(chatMessageDto.audio)).trim();
+          if (semFala(ouvido)) {
+            enviar({ type: 'error', code: 'sem-fala', message: 'Não ouvi bem. Pode repetir?' });
+            res.end();
+            return;
+          }
+          chatMessageDto.message = ouvido;
+          chatMessageDto.audio = undefined;
+          enviar({ type: 'transcription', content: ouvido });
+        }
+        // Abre a fala já, para estar pronta quando a resposta começar
+        fala = abrirFala((audio) => enviar({ type: 'som', audio }));
+      }
+
       // Criar conversa se não existir
       if (!conversationId) {
         const conversation = await this.chatService.createConversation(req.user.id, clienteMasterId);
@@ -218,7 +252,7 @@ export class ChatController {
       const history = await this.chatService.getHistory(conversationId);
       chatMessageDto.history = history.slice(-10); // Últimas 10 mensagens
 
-      const result = await this.chatService.sendMessageStream(chatMessageDto);
+      const result = await this.chatService.sendMessageStream(chatMessageDto, chatMessageDto.voz ? FALADO : '');
 
       // Enviar conversationId no início
       res.write(`data: ${JSON.stringify({ type: 'conversationId', conversationId })}\n\n`);
@@ -226,7 +260,8 @@ export class ChatController {
       // Verificar se é um stream ou resposta direta (quando tem imagens)
       if ('response' in result) {
         // Resposta direta (imagens processadas com GPT-4o)
-        const { response, tokensUsed, transcription, imageUrls } = result as any;
+        const { response, tokensUsed, imageUrls } = result as any;
+        const transcription = (result as any).transcription || ouvido;
         
         // Determinar a mensagem do usuário para salvar
         const userMessage = transcription || chatMessageDto.message || '[Imagem enviada]';
@@ -249,7 +284,8 @@ export class ChatController {
         
         // Enviar resposta completa
         res.write(`data: ${JSON.stringify({ type: 'done', tokensUsed, response, conversationId, transcription, imageUrls })}\n\n`);
-        res.end();
+        fala?.texto(response);
+        await encerrar();
         return;
       }
 
@@ -257,7 +293,7 @@ export class ChatController {
       const stream = result;
       let fullResponse = '';
       let tokensUsed = 0;
-      const transcription = (stream as any).transcription;
+      const transcription = (stream as any).transcription || ouvido;
 
       // Determinar a mensagem do usuário para salvar
       const userMessage = transcription || chatMessageDto.message || '';
@@ -270,57 +306,69 @@ export class ChatController {
         res.write(`data: ${JSON.stringify({ type: 'transcription', content: transcription })}\n\n`);
       }
 
-      stream.on('data', (chunk: Buffer) => {
-        const lines = chunk.toString().split('\n');
-        
+      let finalizou = false;
+      const finalizar = async () => {
+        if (finalizou) return;
+        finalizou = true;
+        try {
+          const normalizedResponse = this.chatService.normalizeResponse(fullResponse);
+          await this.chatService.saveMessage(conversationId!, 'assistant', normalizedResponse, tokensUsed);
+          enviar({ type: 'done', tokensUsed, response: normalizedResponse, conversationId, transcription });
+          await encerrar();
+        } catch (error: any) {
+          console.error('Erro ao concluir a resposta:', error);
+          fala?.fechar();
+          enviar({ type: 'error', message: 'Erro ao processar resposta' });
+          res.end();
+        }
+      };
+
+      // A rede corta as linhas no meio: guarda o pedaço incompleto (e o acento cortado) para o próximo
+      let pendente = '';
+      stream.setEncoding('utf8');
+      stream.on('data', (chunk: string) => {
+        const lines = (pendente + chunk).split('\n');
+        pendente = lines.pop() ?? '';
+
         for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6);
-            
-            if (data === '[DONE]') {
-              const normalizedResponse = this.chatService.normalizeResponse(fullResponse);
-              // Salvar resposta do assistente
-              this.chatService.saveMessage(conversationId!, 'assistant', normalizedResponse, tokensUsed);
-              res.write(`data: ${JSON.stringify({ type: 'done', tokensUsed, response: normalizedResponse, conversationId, transcription })}\n\n`);
-              res.end();
-              return;
+          if (!line.startsWith('data: ')) continue;
+          const data = line.slice(6).trim();
+          if (data === '[DONE]') {
+            void finalizar();
+            return;
+          }
+
+          try {
+            const parsed = JSON.parse(data);
+            const delta = parsed.choices?.[0]?.delta?.content;
+
+            if (delta) {
+              fullResponse += delta;
+              enviar({ type: 'chunk', content: delta });
+              fala?.texto(delta);
             }
 
-            try {
-              const parsed = JSON.parse(data);
-              const delta = parsed.choices?.[0]?.delta?.content;
-              
-              if (delta) {
-                fullResponse += delta;
-                res.write(`data: ${JSON.stringify({ type: 'chunk', content: delta })}\n\n`);
-              }
-
-              if (parsed.usage?.total_tokens) {
-                tokensUsed = parsed.usage.total_tokens;
-              }
-            } catch (e) {
-              // Ignorar linhas inválidas
+            if (parsed.usage?.total_tokens) {
+              tokensUsed = parsed.usage.total_tokens;
             }
+          } catch (e) {
+            // Ignorar linhas inválidas
           }
         }
       });
 
       stream.on('error', (error) => {
         console.error('Erro no stream:', error);
-        res.write(`data: ${JSON.stringify({ type: 'error', message: 'Erro ao processar resposta' })}\n\n`);
+        if (finalizou) return;
+        finalizou = true;
+        fala?.fechar();
+        enviar({ type: 'error', message: 'Erro ao processar resposta' });
         res.end();
       });
 
-      stream.on('end', () => {
-        if (!res.writableEnded) {
-          const normalizedResponse = this.chatService.normalizeResponse(fullResponse);
-          // Salvar resposta do assistente
-          this.chatService.saveMessage(conversationId!, 'assistant', normalizedResponse, tokensUsed);
-          res.write(`data: ${JSON.stringify({ type: 'done', tokensUsed, response: normalizedResponse, conversationId, transcription })}\n\n`);
-          res.end();
-        }
-      });
+      stream.on('end', () => void finalizar());
     } catch (error: any) {
+      fala?.fechar();
       res.write(`data: ${JSON.stringify({ type: 'error', message: error.message })}\n\n`);
       res.end();
     }

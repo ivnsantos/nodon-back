@@ -30,6 +30,7 @@ import { PastasPacienteModule } from './pastas-paciente/pastas-paciente.module';
 import { NecessidadesModule } from './necessidades/necessidades.module';
 import { AdminModule } from './admin/admin.module';
 import { EvolucaoPacienteModule } from './evolucao-paciente/evolucao-paciente.module';
+import { GaleriaModule } from './galeria/galeria.module';
 import { WhatsAppChatModule } from './whatsapp-chat/whatsapp-chat.module';
 
 @Module({
@@ -77,6 +78,7 @@ import { WhatsAppChatModule } from './whatsapp-chat/whatsapp-chat.module';
     NecessidadesModule,
     AdminModule,
     EvolucaoPacienteModule,
+    GaleriaModule,
     WhatsAppChatModule,
   ],
 })

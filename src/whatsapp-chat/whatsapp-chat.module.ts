@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ChatModule } from '../chat/chat.module';
+import { GaleriaModule } from '../galeria/galeria.module';
 import { ChatMessageEntity } from '../chat/entities/chat-message.entity';
 import { Assinatura } from '../assinaturas/entities/assinatura.entity';
 import { ClienteMaster } from '../users/entities/cliente-master.entity';
@@ -17,6 +18,7 @@ import { WhatsAppChatService } from './whatsapp-chat.service';
   imports: [
     TypeOrmModule.forFeature([WhatsAppContato, WhatsAppRecebida, ChatMessageEntity, Assinatura, UserBase, ClienteMaster, UserComum]),
     ChatModule,
+    GaleriaModule,
   ],
   controllers: [WhatsAppChatController],
   providers: [MetaApiService, WhatsAppChatService],

@@ -131,3 +131,14 @@ private asaasApiUrl = 'https://api.asaas.com/api/v3'; // Produção
 Fora de produção e com o canal em sandbox, `POST /api/whatsapp/simular` (`{ "telefone", "texto" }`) conversa sem a Meta.
 Comandos: `NOVO` começa outra conversa, `PLANOS` mostra os planos, `SAIR` para as mensagens e `VOLTAR` retoma.
 Os avisos por template (anamnese, agenda, códigos) continuam em `src/whatsapp/`, pela `WHATSAPP_API_URL`.
+
+## Galeria, pastas das anotações e conversa por voz
+
+- **Galeria** (`src/galeria/`): fotos e arquivos de cada pessoa, até 25 MB cada. Espaço: 20 MB na conta grátis e 200 MB com plano. O arquivo vai e volta em partes de 3 MB (a Vercel recusa pedidos acima de 4,5 MB) e só sai pela API, com login. O caminho no R2 nunca é enviado ao navegador, porque o bucket tem endereço público.
+- **Anotações**: as pastas são da clínica e as fotos ficam na galeria de quem escreveu. Quem é da clínica vê a foto enquanto ela estiver numa anotação ativa.
+- **Voz** (`src/chat/voz.ts`): com `voz: true` em `POST /api/chat/stream`, a resposta também vem falada (eventos `som` e `som-fim`). Usa a `OPENAI_API_KEY`. Cada token de voz desconta 50 do limite do plano.
+
+| Variável | O que é |
+| --- | --- |
+| `OPENAI_VOZ` | Opcional. Padrão `marin` (feminina) |
+| `OPENAI_MODELO_VOZ` | Opcional. Padrão `gpt-realtime-2.1-mini` |

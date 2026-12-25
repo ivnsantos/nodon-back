@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 
 @Injectable()
@@ -207,6 +207,27 @@ export class StorageService {
     } catch (err: any) {
       console.error('[Storage] Erro ao remover arquivo do R2:', err?.message || err);
     }
+  }
+
+  // ---------- Conteúdo que só sai pela API, com login (galeria). O endereço público nunca é devolvido. ----------
+
+  private exigirR2(): S3Client {
+    if (!this.s3Client) throw new InternalServerErrorException('Serviço de armazenamento não configurado');
+    return this.s3Client;
+  }
+
+  async guardarPrivado(key: string, conteudo: Buffer, contentType: string): Promise<void> {
+    await this.exigirR2().send(new PutObjectCommand({ Bucket: this.bucketName, Key: key, Body: conteudo, ContentType: contentType }));
+  }
+
+  async lerPrivado(key: string): Promise<Buffer> {
+    const { Body } = await this.exigirR2().send(new GetObjectCommand({ Bucket: this.bucketName, Key: key }));
+    return Buffer.from(await Body!.transformToByteArray());
+  }
+
+  async apagarPrivado(keys: string[]): Promise<void> {
+    const s3 = this.exigirR2();
+    await Promise.all(keys.map((Key) => s3.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key }))));
   }
 
   /**

@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsBoolean, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsString, IsOptional, IsEnum, IsBoolean, IsUUID, Matches, MaxLength, ValidateIf } from 'class-validator';
 import { CategoriaAnotacao } from '../entities/anotacao.entity';
 
 export class UpdateAnotacaoDto {
@@ -29,5 +29,14 @@ export class UpdateAnotacaoDto {
   @IsBoolean()
   @IsOptional()
   ativo?: boolean;
-}
 
+  @ValidateIf((o) => o.pastaId !== null && o.pastaId !== undefined)
+  @IsUUID(undefined, { message: 'Pasta inválida' })
+  pastaId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(12, { message: 'Cada anotação pode ter até 12 fotos' })
+  @IsUUID(undefined, { each: true, message: 'Foto inválida' })
+  fotos?: string[];
+}

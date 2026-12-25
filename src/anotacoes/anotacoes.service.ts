@@ -3,12 +3,16 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
 import { Anotacao, CategoriaAnotacao } from './entities/anotacao.entity';
+import { AnotacaoPasta } from './entities/anotacao-pasta.entity';
+import { PastaDto } from './dto/pasta.dto';
+import { GaleriaService } from '../galeria/galeria.service';
 import { CreateAnotacaoDto } from './dto/create-anotacao.dto';
 import { UpdateAnotacaoDto } from './dto/update-anotacao.dto';
 import { ClientesMasterService } from '../users/clientes-master.service';
@@ -22,7 +26,86 @@ export class AnotacoesService {
     @Inject(forwardRef(() => ClientesMasterService))
     private clientesMasterService: ClientesMasterService,
     private userComumService: UserComumService,
+    @InjectRepository(AnotacaoPasta)
+    private pastaRepository: Repository<AnotacaoPasta>,
+    private galeria: GaleriaService,
   ) {}
+
+  // ---------- Pastas: da clínica, como as anotações. Só quem criou muda ou apaga. ----------
+
+  async listarPastas(clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    const pastas = await this.pastaRepository.find({ where: { clienteMasterId }, order: { nome: 'ASC' } });
+    return pastas.map((p) => this.pastaPublica(p, userId));
+  }
+
+  async criarPasta(dto: PastaDto, clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    const nome = await this.nomeDePasta(dto.nome, clienteMasterId);
+    if ((await this.pastaRepository.countBy({ clienteMasterId })) >= 200) throw new BadRequestException('Você chegou a 200 pastas.');
+    return this.pastaPublica(await this.pastaRepository.save(this.pastaRepository.create({ clienteMasterId, userId, nome, cor: dto.cor })), userId);
+  }
+
+  async mudarPasta(id: string, dto: PastaDto, clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    const pasta = await this.pastaDe(id, clienteMasterId, userId);
+    pasta.nome = await this.nomeDePasta(dto.nome, clienteMasterId, id);
+    pasta.cor = dto.cor;
+    return this.pastaPublica(await this.pastaRepository.save(pasta), userId);
+  }
+
+  async apagarPasta(id: string, clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    await this.pastaDe(id, clienteMasterId, userId);
+    await this.pastaRepository.delete({ id });
+    return { ok: true };
+  }
+
+  private pastaPublica({ id, nome, cor, userId: dono }: AnotacaoPasta, userId: string) {
+    return { id, nome, cor, minha: dono === userId };
+  }
+
+  private async pastaDe(id: string, clienteMasterId: string, criador?: string) {
+    const pasta = await this.pastaRepository.findOneBy({ id, clienteMasterId });
+    if (!pasta) throw new NotFoundException('Esta pasta não existe mais.');
+    if (criador && pasta.userId !== criador) throw new ForbiddenException('Só quem criou a pasta pode mudar ou apagar.');
+    return pasta;
+  }
+
+  private async nomeDePasta(nome: string, clienteMasterId: string, menosEsta?: string) {
+    nome = nome.trim();
+    const igual = await this.pastaRepository
+      .createQueryBuilder('p')
+      .where('p.cliente_master_id = :clienteMasterId AND lower(p.nome) = lower(:nome)', { clienteMasterId, nome })
+      .getOne();
+    if (igual && igual.id !== menosEsta) throw new ConflictException('Já existe uma pasta com esse título.');
+    return nome;
+  }
+
+  // ---------- Fotos: ficam na galeria de quem escreveu; quem é da clínica vê pela anotação ----------
+
+  async miniaturas(ids: string[], clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    return this.galeria.miniaturas(userId, ids, clienteMasterId);
+  }
+
+  async parteDaFoto(id: string, n: number, clienteMasterId: string, userId: string, userTipo: string) {
+    await this.verificarPermissao(userId, userTipo, clienteMasterId);
+    return this.galeria.lerParte(userId, id, n, clienteMasterId);
+  }
+
+  private conferirConteudo({ titulo, conteudo, fotos }: Anotacao) {
+    if (!titulo.trim() && (conteudo.trim() || !fotos?.length)) throw new BadRequestException('Preencha o título.');
+    if (!conteudo.trim() && !fotos?.length) throw new BadRequestException('Escreva alguma coisa ou coloque uma foto.');
+  }
+
+  /** Só mostra as fotos que ainda existem na galeria. */
+  private async comFotos(anotacoes: Anotacao[]): Promise<Anotacao[]> {
+    const existem = await this.galeria.existentes([...new Set(anotacoes.flatMap((a) => a.fotos ?? []))]);
+    for (const a of anotacoes) a.fotos = (a.fotos ?? []).filter((id) => existem.has(id));
+    return anotacoes;
+  }
+
 
   /**
    * Verifica se o usuário tem permissão para acessar o cliente master
@@ -98,7 +181,7 @@ export class AnotacoesService {
     });
 
     return {
-      data: anotacoes,
+      data: await this.comFotos(anotacoes),
       pagination: {
         total,
         limit,
@@ -121,7 +204,7 @@ export class AnotacoesService {
       throw new NotFoundException('Anotação não encontrada');
     }
 
-    return anotacao;
+    return (await this.comFotos([anotacao]))[0];
   }
 
   /**
@@ -144,6 +227,9 @@ export class AnotacoesService {
     anotacao.categoria = createAnotacaoDto.categoria;
     anotacao.cor = createAnotacaoDto.cor;
     anotacao.ativo = true;
+    anotacao.pastaId = createAnotacaoDto.pastaId ? (await this.pastaDe(createAnotacaoDto.pastaId, clienteMasterId)).id : null;
+    anotacao.fotos = await this.galeria.fotosDaPessoa(userId, [...new Set(createAnotacaoDto.fotos ?? [])]);
+    this.conferirConteudo(anotacao);
 
     return this.anotacaoRepository.save(anotacao);
   }
@@ -187,6 +273,13 @@ export class AnotacoesService {
     if (updateAnotacaoDto.ativo !== undefined) {
       anotacao.ativo = updateAnotacaoDto.ativo;
     }
+    if (updateAnotacaoDto.pastaId !== undefined) {
+      anotacao.pastaId = updateAnotacaoDto.pastaId ? (await this.pastaDe(updateAnotacaoDto.pastaId, clienteMasterId)).id : null;
+    }
+    if (updateAnotacaoDto.fotos !== undefined) {
+      anotacao.fotos = await this.galeria.fotosDaPessoa(userId, [...new Set(updateAnotacaoDto.fotos)]);
+    }
+    this.conferirConteudo(anotacao);
 
     return this.anotacaoRepository.save(anotacao);
   }
@@ -221,7 +314,7 @@ export class AnotacoesService {
   ): Promise<Anotacao[]> {
     await this.verificarPermissao(userId, userTipo, clienteMasterId);
 
-    return this.anotacaoRepository.find({
+    const anotacoes = await this.anotacaoRepository.find({
       where: {
         clienteMasterId,
         categoria: categoria as CategoriaAnotacao,
@@ -229,6 +322,7 @@ export class AnotacoesService {
       },
       order: { createdAt: 'DESC' },
     });
+    return this.comFotos(anotacoes);
   }
 }
 

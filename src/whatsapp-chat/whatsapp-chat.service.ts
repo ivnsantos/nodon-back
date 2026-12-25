@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Readable } from 'stream';
+import { GaleriaService } from '../galeria/galeria.service';
 import { ChatService } from '../chat/chat.service';
 import { ChatMessageEntity } from '../chat/entities/chat-message.entity';
 import { Assinatura } from '../assinaturas/entities/assinatura.entity';
@@ -47,6 +48,7 @@ export class WhatsAppChatService {
   constructor(
     private readonly meta: MetaApiService,
     private readonly chatService: ChatService,
+    private readonly galeria: GaleriaService,
     @InjectRepository(WhatsAppContato) private readonly contatos: Repository<WhatsAppContato>,
     @InjectRepository(WhatsAppRecebida) private readonly recebidas: Repository<WhatsAppRecebida>,
     @InjectRepository(ChatMessageEntity) private readonly mensagens: Repository<ChatMessageEntity>,
@@ -254,7 +256,18 @@ export class WhatsAppChatService {
     }
     await this.chatService.saveMessage(conversationId, 'user', transcricao || texto || '[Imagem enviada]', undefined, resultado.imageUrls);
     await this.chatService.saveMessage(conversationId, 'assistant', resposta, tokens);
+    if (anexo && midia?.tipo === 'imagem') await this.guardarNaGaleria(userId, anexo);
     return { resposta, transcricao };
+  }
+
+  // Como no site: a foto mandada no chat fica na galeria da pessoa. Galeria cheia não atrapalha a resposta.
+  private async guardarNaGaleria(userId: string, anexo: string) {
+    const [, base64] = /^data:image\/jpeg;base64,(.+)$/s.exec(anexo) ?? [];
+    if (!base64) return;
+    const quando = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }).replace(',', '');
+    await this.galeria
+      .guardarFoto(userId, Buffer.from(base64, 'base64'), `WhatsApp ${quando}.jpg`)
+      .catch((e) => console.error(`[whatsapp] galeria: ${e.message}`));
   }
 
   private async lerStream(stream: Readable): Promise<{ resposta: string; tokens: number }> {

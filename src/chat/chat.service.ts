@@ -444,6 +444,11 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
     return this.messageRepository.save(message);
   }
 
+  /** Consumo que não é de uma mensagem (voz): entra no mesmo limite do plano. */
+  async somarTokens(conversationId: string, tokens: number): Promise<void> {
+    await this.conversationRepository.increment({ id: conversationId }, 'totalTokens', tokens);
+  }
+
   async getHistory(conversationId: string): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
     const messages = await this.messageRepository.find({
       where: { conversationId },
@@ -561,6 +566,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
       
       let audioBuffer: Buffer;
       let filename = 'audio.webm';
+      let contentType = 'audio/webm';
       
       // Verificar se é base64 ou URL
       if (audioData.startsWith('data:')) {
@@ -570,6 +576,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
           throw new Error('Formato de áudio base64 inválido');
         }
         const mimeType = matches[1];
+        contentType = mimeType;
         const base64Content = matches[2];
         audioBuffer = Buffer.from(base64Content, 'base64');
         
@@ -604,31 +611,31 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
 
       console.log(`📁 Arquivo de áudio: ${filename}, tamanho: ${audioBuffer.length} bytes`);
 
-      // Criar FormData para enviar ao Whisper
-      const formData = new FormData();
-      formData.append('file', audioBuffer, {
-        filename,
-        contentType: 'audio/webm',
-      });
-      formData.append('model', 'whisper-1');
-      formData.append('language', 'pt');
+      // A OpenAI desliga os dois últimos em 26/2/2027: até lá ficam de reserva
+      const modelos = ['gpt-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'];
+      for (const modelo of modelos) {
+        const formData = new FormData();
+        formData.append('file', audioBuffer, { filename, contentType });
+        formData.append('model', modelo);
+        formData.append('language', 'pt');
 
-      const response = await axios.post(
-        'https://api.openai.com/v1/audio/transcriptions',
-        formData,
-        {
-          headers: {
-            'Authorization': `Bearer ${this.openAiApiKey}`,
-            ...formData.getHeaders(),
-          },
-          timeout: 60000,
-        },
-      );
-
-      const transcription = response.data.text;
-      console.log('✅ Transcrição concluída:', transcription.substring(0, 100) + '...');
-      
-      return transcription;
+        try {
+          const response = await axios.post('https://api.openai.com/v1/audio/transcriptions', formData, {
+            headers: {
+              'Authorization': `Bearer ${this.openAiApiKey}`,
+              ...formData.getHeaders(),
+            },
+            timeout: 40000,
+          });
+          const transcription: string = response.data.text ?? '';
+          console.log(`✅ Transcrição concluída (${modelo}): ${transcription.length} letras`);
+          return transcription;
+        } catch (error: any) {
+          if (modelo === modelos[modelos.length - 1]) throw error;
+          console.error(`Transcrição (${modelo}) falhou:`, error.response?.data?.error?.message || error.message);
+        }
+      }
+      throw new Error('Nenhum modelo de transcrição respondeu');
     } catch (error: any) {
       console.error('❌ Erro ao transcrever áudio:', error.response?.data || error.message);
       throw new InternalServerErrorException(
@@ -644,6 +651,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
     message: string,
     images: string[],
     history?: { role: 'user' | 'assistant'; content: string }[],
+    instrucaoExtra = '',
   ): Promise<{ response: string; tokensUsed: number }> {
     if (!this.openAiApiKey) {
       throw new InternalServerErrorException('OPENAI_API_KEY não configurada para análise de imagens');
@@ -700,7 +708,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
 
       // Montar mensagens
       const messages: any[] = [
-        { role: 'system', content: this.systemPrompt },
+        { role: 'system', content: instrucaoExtra ? `${this.systemPrompt}\n\n${instrucaoExtra}` : this.systemPrompt },
       ];
 
       // Adicionar histórico
@@ -756,7 +764,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
     }
   }
 
-  async sendMessageStream(chatMessageDto: ChatMessageDto): Promise<Readable | { response: string; tokensUsed: number; transcription?: string; imageUrls?: string[] }> {
+  async sendMessageStream(chatMessageDto: ChatMessageDto, instrucaoExtra = ''): Promise<Readable | { response: string; tokensUsed: number; transcription?: string; imageUrls?: string[] }> {
     // Verificar se tem áudio - transcrever primeiro
     let messageText = chatMessageDto.message || '';
     let transcription: string | undefined;
@@ -791,6 +799,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
         messageText || 'Analise esta(s) imagem(ns) da área da saúde e forneça informações relevantes.',
         uploadedImageUrls,
         chatMessageDto.history,
+        instrucaoExtra,
       );
       
       return {
@@ -814,7 +823,7 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
 
     // Montar o array de mensagens
     const messages: { role: string; content: string }[] = [
-      { role: 'system', content: this.systemPrompt },
+      { role: 'system', content: instrucaoExtra ? `${this.systemPrompt}\n\n${instrucaoExtra}` : this.systemPrompt },
     ];
 
     // Adicionar histórico de conversa se existir (limitado às últimas 5 mensagens para reduzir tokens)
