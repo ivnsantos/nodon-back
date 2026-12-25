@@ -14,7 +14,7 @@ import * as bcrypt from 'bcryptjs';
 import { Assinatura } from './entities/assinatura.entity';
 import { Recorrencia } from './entities/recorrencia.entity';
 import { Cobranca } from './entities/cobranca.entity';
-import { PLANOS_CHAT_IDS } from '../planos/planos-chat';
+import { PLANOS_CHAT_IDS, PLANO_MENSAL_ID } from '../planos/planos-chat';
 import { Cupom } from '../cupons/entities/cupom.entity';
 import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import { CreateSimpleSubscriptionDto } from './dto/create-simple-subscription.dto';
@@ -35,6 +35,13 @@ import { UserComum } from '../users/entities/user-comum.entity';
 import { ChatService } from '../chat/chat.service';
 import { newRelicLog } from '../common/utils/newrelic-logger';
 import { QueueService } from '../queue/queue.service';
+
+// O Mensal não tem cupom. Recusa em vez de cobrar cheio: uma página antiga ainda pode estar mostrando o preço com desconto.
+const recusarCupomNoMensal = (planoId: string, cupom?: string) => {
+  if (cupom && planoId === PLANO_MENSAL_ID) {
+    throw new BadRequestException('O plano Mensal não aceita cupom. Atualize a página para ver o preço certo.');
+  }
+};
 
 @Injectable()
 export class AssinaturasService {
@@ -65,6 +72,7 @@ export class AssinaturasService {
   async create(
     createSubscriptionDto: CreateSubscriptionDto,
   ): Promise<any> {
+    recusarCupomNoMensal(createSubscriptionDto.planoId, createSubscriptionDto.couponName);
     // 1. Valida cupom se fornecido
     let coupon: Cupom | null = null;
     let couponId: string | null = null;
@@ -332,6 +340,7 @@ export class AssinaturasService {
   ): Promise<SubscriptionResponseDto> {
     // 1. Buscar UserBase e criar NOVO ClienteMaster
     // Sempre cria um novo ClienteMaster para permitir múltiplos consultórios/empresas
+    recusarCupomNoMensal(createSimpleSubscriptionDto.planoId, createSimpleSubscriptionDto.couponName);
     const userBase = await this.userBaseService.findByEmail(user.email);
     if (!userBase) {
       throw new NotFoundException('Usuário não encontrado');
@@ -3076,6 +3085,7 @@ export class AssinaturasService {
    * - Faz tokenização do cartão antes de chamar create()
    */
   async checkoutComplete(checkoutDto: CheckoutCompleteDto): Promise<any> {
+    recusarCupomNoMensal(checkoutDto.planoId, checkoutDto.couponName);
     newRelicLog('info', 'Checkout iniciado', {
       userId: checkoutDto.userId,
       planoId: checkoutDto.planoId,
