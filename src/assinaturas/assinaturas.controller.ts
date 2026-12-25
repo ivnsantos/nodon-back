@@ -5,6 +5,7 @@ import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import { CreateSimpleSubscriptionDto } from './dto/create-simple-subscription.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateCustomerDto } from './dto/create-customer.dto';
+import { MeuCadastroDto } from './dto/meu-cadastro.dto';
 import { CheckoutCompleteDto } from './dto/checkout-complete.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { IsMasterGuard } from '../auth/guards/is-master.guard';
@@ -35,6 +36,13 @@ export class AssinaturasController {
     };
   }
 
+  /** Compra de quem já tem conta: cria o cadastro de pagamento sem mexer em e-mail nem senha. */
+  @Post('meu-cadastro')
+  @UseGuards(JwtAuthGuard)
+  async meuCadastro(@Request() req, @Body() dados: MeuCadastroDto) {
+    return this.assinaturasService.cadastroDePagamento(req.user.id, dados);
+  }
+
   @Post('checkout')
   async checkoutComplete(@Body() checkoutDto: CheckoutCompleteDto) {
     return this.assinaturasService.checkoutComplete(checkoutDto);
@@ -63,7 +71,10 @@ export class AssinaturasController {
   @Get('minha')
   @UseGuards(JwtAuthGuard)
   async findMy(@Request() req) {
-    return this.assinaturasService.findByUserId(req.user.id);
+    // A assinatura fica no consultório (ClienteMaster) da pessoa
+    const masters = await this.clientesMasterService.findByUserId(req.user.id);
+    const minhas = (await Promise.all(masters.map((m) => this.assinaturasService.findByUserId(m.id)))).filter((a) => a);
+    return minhas.find((a) => a!.status === 'ACTIVE') ?? minhas[0] ?? this.assinaturasService.findByUserId(req.user.id);
   }
 
   @Get('dashboard')

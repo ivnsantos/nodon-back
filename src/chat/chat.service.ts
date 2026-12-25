@@ -1,3 +1,4 @@
+import { isUUID } from 'class-validator';
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -151,6 +152,12 @@ Responda sempre em português brasileiro, de forma clara, organizada e profissio
       title: null,
     });
     return this.conversationRepository.save(conversation);
+  }
+
+  /** A conversa só abre para quem a começou. Id de outra pessoa (ou inválido) é tratado como inexistente. */
+  async ehDonoDaConversa(conversationId: string, userId: string): Promise<boolean> {
+    if (!isUUID(conversationId)) return false;
+    return (await this.conversationRepository.countBy({ id: conversationId, userId })) > 0;
   }
 
   async getConversation(conversationId: string): Promise<ChatConversation | null> {

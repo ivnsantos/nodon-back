@@ -18,6 +18,10 @@ export class WhatsAppContato {
   @Column({ name: 'perguntas_visitante', type: 'int', default: 0 })
   perguntasVisitante: number;
 
+  /** Últimas mensagens de quem ainda não tem conta, para a conversa ter sequência */
+  @Column({ name: 'conversa_visitante', type: 'jsonb', nullable: true })
+  conversaVisitante: { role: 'user' | 'assistant'; content: string }[] | null;
+
   @Column({ type: 'boolean', default: false })
   saiu: boolean;
 

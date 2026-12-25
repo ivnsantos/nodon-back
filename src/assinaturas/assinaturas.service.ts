@@ -20,6 +20,7 @@ import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import { CreateSimpleSubscriptionDto } from './dto/create-simple-subscription.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { CreateCustomerDto } from './dto/create-customer.dto';
+import { MeuCadastroDto } from './dto/meu-cadastro.dto';
 import { CheckoutCompleteDto } from './dto/checkout-complete.dto';
 import { SubscriptionResponseDto } from './dto/subscription-response.dto';
 import { PagarMeService, PagarMeCreateCustomerDto, PagarMeBillingAddress } from './services/pagar-me.service';
@@ -2689,6 +2690,17 @@ export class AssinaturasService {
       const mesmoUsuario = existingUserBaseByEmail && existingUserBaseByPhone && 
                           existingUserBaseByEmail.id === existingUserBaseByPhone.id;
       
+      // Esta rota é pública: só mexe numa conta que já existe se a senha dela estiver certa
+      if (existingUserBaseByEmail) {
+        const senhaCerta = Boolean(existingUserBaseByEmail.password)
+          && (await bcrypt.compare(createCustomerDto.password, existingUserBaseByEmail.password));
+        if (!senhaCerta) {
+          throw new ConflictException('Já existe uma conta com este e-mail. Entre nela para assinar.');
+        }
+      } else if (existingUserBaseByPhone) {
+        throw new ConflictException('Já existe uma conta com este celular. Entre nela para assinar.');
+      }
+
       if (mesmoUsuario) {
         const userBase = existingUserBaseByEmail;
         const clientesMaster = await this.clientesMasterService.findByUserId(userBase.id);
@@ -2729,23 +2741,6 @@ export class AssinaturasService {
         
         return await this.handleExistingCustomerWithoutSubscription(
           existingUserBaseByEmail,
-          createCustomerDto,
-          telefoneNormalizado,
-        );
-      }
-      
-      if (existingUserBaseByPhone && !mesmoUsuario) {
-        const clientesMasterPhone = await this.clientesMasterService.findByUserId(existingUserBaseByPhone.id);
-        const hasSubscription = clientesMasterPhone.length > 0 
-          ? await this.hasActiveSubscription(clientesMasterPhone[0].id)
-          : false;
-        
-        if (hasSubscription) {
-          throw new ConflictException('Já existe um usuário cadastrado com este telefone e possui assinatura ativa');
-        }
-        
-        return await this.handleExistingCustomerWithoutSubscription(
-          existingUserBaseByPhone,
           createCustomerDto,
           telefoneNormalizado,
         );
@@ -3051,6 +3046,15 @@ export class AssinaturasService {
       updateData.password = await bcrypt.hash(createCustomerDto.password, 10);
     }
     await this.userBaseService.update(userBase.id, updateData);
+  }
+
+  async cadastroDePagamento(userId: string, dados: MeuCadastroDto): Promise<{ userId: string }> {
+    const userBase = await this.userBaseService.findById(userId);
+    if (!userBase) throw new NotFoundException('Usuário não encontrado');
+    // Sem senha: updateExistingUserBase só troca a senha quando ela vem preenchida
+    const cadastro = { ...dados, name: userBase.nome, email: userBase.email, password: '' };
+    await this.handleExistingCustomerWithoutSubscription(userBase, cadastro, dados.phone.replace(/\D/g, ''));
+    return { userId: userBase.id };
   }
 
   private async handleExistingCustomerWithoutSubscription(

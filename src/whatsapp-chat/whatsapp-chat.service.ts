@@ -5,20 +5,19 @@ import { randomBytes } from 'crypto';
 import { Readable } from 'stream';
 import { GaleriaService } from '../galeria/galeria.service';
 import { ChatService } from '../chat/chat.service';
-import { ChatMessageEntity } from '../chat/entities/chat-message.entity';
 import { Assinatura } from '../assinaturas/entities/assinatura.entity';
 import { ClienteMaster } from '../users/entities/cliente-master.entity';
 import { UserBase } from '../users/entities/user-base.entity';
 import { UserComum } from '../users/entities/user-comum.entity';
 import { WhatsAppContato } from './entities/whatsapp-contato.entity';
 import { WhatsAppRecebida } from './entities/whatsapp-recebida.entity';
+import { PERGUNTAS_VISITANTE, UsoGratisService } from '../chat/uso-gratis.service';
 import { Envio, MetaApiService } from './meta-api.service';
 import { dividirTexto, MensagemRecebida, normalizarTelefone, paraWhatsApp, simplificar } from './whatsapp-texto';
 
 // Regra do projeto: o chat do site e o WhatsApp são a mesma NODON. Os números e os textos abaixo
-// espelham o chat da home (frontend: GuestHomeChat/guestHomeChatConfig.js). Mudou lá, mude aqui.
-const LIMITE_VISITANTE = 2;
-const LIMITE_GRATIS = 5;
+// espelham o chat do site (chat/uso-gratis.service.ts e frontend: GuestHomeChat). Mudou lá, mude aqui.
+const ACABOU_HOJE = 'Suas perguntas grátis de hoje acabaram. Elas voltam amanhã.';
 
 const HORA = 60 * 60 * 1000;
 const JANELA_CONVERSA = 24 * HORA;
@@ -30,7 +29,6 @@ const AREAS = ['Medicina', 'Enfermagem', 'Odontologia'];
 const AVISO =
   '_A NODON é uma ferramenta de apoio educacional e informativo. Não substitui consulta, diagnóstico, prescrição ou orientação de um profissional de saúde habilitado._';
 
-const AREA_DA_SAUDE = /(medic|enferm|dentist|odont|farmac|fisio|nutri|fono|psico|biomed|veterin|estudante|residencia)/;
 const CUMPRIMENTO = /^(oi+e?|ola|opa|eai|e ai|bom dia|boa tarde|boa noite|hello|hey|salve)[\s!.,?]*$/;
 const SAIR = /^(sair|parar|pare|stop)[\s!.]*$/;
 const VOLTAR = /^(voltar|start|comecar)[\s!.]*$/;
@@ -41,17 +39,16 @@ const PLANOS = /^(ver )?(os )?planos?[\s!.?]*$/;
 export type Midia = { tipo: 'imagem' | 'audio'; baixar: () => Promise<string> };
 
 const primeiroNome = (nome?: string | null) => (nome ?? '').trim().split(/\s+/)[0] || '';
-const plural = (n: number) => `${n} ${n === 1 ? 'interação grátis' : 'interações grátis'}`;
 
 @Injectable()
 export class WhatsAppChatService {
   constructor(
     private readonly meta: MetaApiService,
     private readonly chatService: ChatService,
+    private readonly usoGratis: UsoGratisService,
     private readonly galeria: GaleriaService,
     @InjectRepository(WhatsAppContato) private readonly contatos: Repository<WhatsAppContato>,
     @InjectRepository(WhatsAppRecebida) private readonly recebidas: Repository<WhatsAppRecebida>,
-    @InjectRepository(ChatMessageEntity) private readonly mensagens: Repository<ChatMessageEntity>,
     @InjectRepository(Assinatura) private readonly assinaturas: Repository<Assinatura>,
     @InjectRepository(UserBase) private readonly usuarios: Repository<UserBase>,
     @InjectRepository(ClienteMaster) private readonly masters: Repository<ClienteMaster>,
@@ -141,7 +138,7 @@ export class WhatsAppChatService {
     return user ? this.responderConta(contato, user, entrada) : this.responderVisitante(contato, entrada);
   }
 
-  // Mesmo funil da home: 2 perguntas, depois a conta grátis.
+  // Mesmo funil da home: algumas perguntas respondidas pela IA, depois a conta grátis.
   private async responderVisitante(
     contato: WhatsAppContato,
     { texto, comando, comecar, soAbertura, midia }: { texto: string; comando: string; comecar: boolean; soAbertura: boolean; midia?: Midia },
@@ -149,46 +146,51 @@ export class WhatsAppChatService {
     if (CONECTAR.test(comando)) {
       return [await this.convite(contato, 'Vamos conectar sua conta da NODON a este WhatsApp. Toque no botão e confirme.', 'Conectar conta')];
     }
-    if (contato.perguntasVisitante >= LIMITE_VISITANTE) {
+    if (comecar) contato.conversaVisitante = [];
+    if (contato.perguntasVisitante >= PERGUNTAS_VISITANTE) {
       return [
         await this.convite(
           contato,
-          `Para continuar de graça, crie sua conta ou entre na que você já tem. A conta nova ganha ${LIMITE_GRATIS} interações, sem cartão.`,
+          'Para continuar de graça, crie sua conta ou entre na que você já tem. Com ela você tem perguntas grátis todo dia, sem cartão.',
         ),
       ];
     }
 
     const boasVindas: Envio = {
-      texto: `*Estude, revise e tire suas dúvidas com a NODON.*\n\nPergunte por texto, voz ou imagem. Comece agora, é grátis.\n\n${AVISO}`,
+      texto: `*Oi, eu sou a NODON: feita para ser a melhor IA da área da saúde.*\n\nSão mais de 50 especialidades em um só lugar, da medicina à enfermagem, odontologia, farmácia, fisioterapia e nutrição.\n\nPergunte por texto, áudio ou imagem. No site você também tem conversa por voz, anotações em pastas e galeria de fotos.\n\nComece agora, é grátis.\n\n${AVISO}`,
     };
     if (soAbertura) {
       const abertura: Envio = { texto: ABERTURA, botoes: AREAS };
       return comecar ? [boasVindas, abertura] : [abertura];
     }
 
+    if (!texto && !midia) return [{ texto: 'Não consegui ler essa mensagem. Pode escrever de novo?' }];
+    const { resposta, transcricao, pergunta } = await this.consultarIA(contato.conversaVisitante ?? [], 'visitante', texto, midia, true);
     const numero = contato.perguntasVisitante + 1;
-    await this.contatos.update({ telefone: contato.telefone }, { perguntasVisitante: numero });
-    const antes = comecar ? [boasVindas] : [];
-
-    if (numero < LIMITE_VISITANTE) {
-      const inicio = AREA_DA_SAUDE.test(comando)
-        ? 'Perfeito. Dá para perceber que você vive a área da saúde de perto.'
-        : 'Entendi. A NODON acompanha estudantes e profissionais de toda a saúde.';
-      return [...antes, { texto: `${inicio} Pode perguntar à vontade, aqui a conversa é grátis. Qual dúvida você quer tirar agora?` }];
+    await this.contatos.update(
+      { telefone: contato.telefone },
+      {
+        perguntasVisitante: numero,
+        conversaVisitante: [
+          ...(contato.conversaVisitante ?? []),
+          { role: 'user' as const, content: pergunta.slice(0, 2000) },
+          { role: 'assistant' as const, content: resposta.slice(0, 2000) },
+        ].slice(-6),
+      },
+    );
+    const envios = [...(comecar ? [boasVindas] : []), ...this.falar(resposta, transcricao)];
+    if (numero >= PERGUNTAS_VISITANTE) {
+      envios.push(await this.convite(contato, 'Gostou? Para continuar, crie sua conta grátis. Com ela você tem perguntas grátis todo dia, sem cartão.'));
     }
-
-    const assunto = texto || (midia?.tipo === 'audio' ? 'áudio enviado' : 'imagem enviada');
-    const curto = assunto.length > 140 ? `${assunto.slice(0, 140)}…` : assunto;
-    return [
-      ...antes,
-      await this.convite(
-        contato,
-        `Boa pergunta. Sobre “${curto}”, o caminho mais seguro é organizar o raciocínio: contexto, sinais principais, hipóteses e o que ainda falta confirmar. Posso aprofundar isso com você.\n\nPara continuar de graça, crie sua conta gratuita. O plano inicial libera mais ${LIMITE_GRATIS} interações no chat, sem cartão.`,
-      ),
-    ];
+    return envios;
   }
 
-  // Conta conectada: IA de verdade, com as interações grátis ou o plano da pessoa.
+  private falar(resposta: string, transcricao?: string): Envio[] {
+    const ouvi = transcricao ? [{ texto: `_Ouvi: “${transcricao.slice(0, 500)}${transcricao.length > 500 ? '…' : ''}”_` }] : [];
+    return [...ouvi, ...dividirTexto(paraWhatsApp(resposta)).map((parte) => ({ texto: parte }))];
+  }
+
+  // Conta conectada: as perguntas grátis do dia ou o plano da pessoa.
   private async responderConta(
     contato: WhatsAppContato,
     user: UserBase,
@@ -196,57 +198,34 @@ export class WhatsAppChatService {
   ): Promise<Envio[]> {
     const nome = primeiroNome(user.nome);
     const assinatura = await this.assinaturaAtiva(user.id);
-    const usados = assinatura ? 0 : await this.usosGratis(user.id);
 
     if (CONECTAR.test(comando)) return [{ texto: 'Sua conta já está conectada a este WhatsApp. Pode perguntar à vontade.' }];
     if (PLANOS.test(comando) && !assinatura) return [this.planos('Estes são os planos da NODON:')];
-    if (!assinatura && usados >= LIMITE_GRATIS) {
-      return [
-        this.planos(
-          `Que bom te ver de volta${nome ? `, ${nome}` : ''}! Suas interações grátis acabaram. Escolha um plano para continuar, sem pressa.`,
-        ),
-      ];
-    }
     if (soAbertura && comecar) {
-      const saldo = assinatura ? '' : `\n\nVocê ainda tem ${plural(LIMITE_GRATIS - usados)}.`;
-      return [{ texto: `*Olá${nome ? `, ${nome}` : ''}! Como posso ajudar hoje?*\n\nPergunte por texto, voz ou imagem.${saldo}` }];
+      return [{ texto: `*Olá${nome ? `, ${nome}` : ''}! Como posso ajudar hoje?*\n\nPergunte por texto, voz ou imagem.` }];
     }
     if (!texto && !midia) return [{ texto: 'Não consegui ler essa mensagem. Pode escrever de novo?' }];
     if (assinatura && (await this.passouDoLimite(user.id, assinatura))) {
       return [{ texto: 'Limite de tokens do período da assinatura atingido. Aguarde a próxima renovação ou faça upgrade do plano.' }];
     }
 
-    const { resposta, transcricao } = await this.perguntarIA(contato, user.id, texto, midia);
-    const envios: Envio[] = [];
-    if (transcricao) envios.push({ texto: `_Ouvi: “${transcricao.slice(0, 500)}${transcricao.length > 500 ? '…' : ''}”_` });
-    envios.push(...dividirTexto(paraWhatsApp(resposta)).map((parte) => ({ texto: parte })));
-
-    if (!assinatura && usados + 1 >= LIMITE_GRATIS) {
-      envios.push(
-        this.planos(
-          `Foi ótimo conversar com você! Essas foram suas ${LIMITE_GRATIS} conversas grátis. Quando quiser seguir, é só escolher um plano, sem pressa.`,
-        ),
-      );
+    const reserva = await this.usoGratis.reservarConta(user.id);
+    if (!reserva.ok) return [this.planos(`${ACABOU_HOJE} Para continuar agora, escolha um plano.`)];
+    try {
+      const { resposta, transcricao } = await this.perguntarIA(contato, user.id, texto, midia);
+      const envios = this.falar(resposta, transcricao);
+      if (reserva.estagio === 'planos') envios.push(this.planos(`${ACABOU_HOJE} Para continuar agora, escolha um plano.`));
+      return envios;
+    } catch (erro) {
+      await reserva.desfazer();
+      throw erro;
     }
-    return envios;
   }
 
   // Mesma IA e mesmo histórico do site: a conversa aparece na barra lateral da plataforma.
   private async perguntarIA(contato: WhatsAppContato, userId: string, texto: string, midia?: Midia) {
-    const anexo = midia ? await midia.baixar() : undefined;
     const historico = contato.conversationId ? await this.chatService.getHistory(contato.conversationId) : [];
-    const resultado: any = await this.chatService.sendMessageStream({
-      message: texto || undefined,
-      images: anexo && midia?.tipo === 'imagem' ? [anexo] : undefined,
-      audio: anexo && midia?.tipo === 'audio' ? anexo : undefined,
-      history: historico.slice(-10),
-      clienteMasterId: userId,
-    });
-
-    const { resposta, tokens } =
-      'response' in resultado ? { resposta: resultado.response, tokens: resultado.tokensUsed } : await this.lerStream(resultado);
-    if (!resposta) throw new Error('IA sem resposta');
-    const transcricao: string | undefined = resultado.transcription;
+    const { resposta, transcricao, tokens, imageUrls, anexo } = await this.consultarIA(historico.slice(-10), userId, texto, midia);
 
     let conversationId = contato.conversationId;
     if (!conversationId) {
@@ -254,10 +233,44 @@ export class WhatsAppChatService {
       conversationId = (await this.chatService.createConversation(userId)).id;
       await this.contatos.update({ telefone: contato.telefone }, { conversationId });
     }
-    await this.chatService.saveMessage(conversationId, 'user', transcricao || texto || '[Imagem enviada]', undefined, resultado.imageUrls);
+    await this.chatService.saveMessage(conversationId, 'user', transcricao || texto || '[Imagem enviada]', undefined, imageUrls);
     await this.chatService.saveMessage(conversationId, 'assistant', resposta, tokens);
     if (anexo && midia?.tipo === 'imagem') await this.guardarNaGaleria(userId, anexo);
     return { resposta, transcricao };
+  }
+
+  // semGuardar: a foto de quem não tem conta só passa pela IA, sem ir para o armazenamento
+  private async consultarIA(
+    history: { role: 'user' | 'assistant'; content: string }[],
+    dono: string,
+    texto: string,
+    midia?: Midia,
+    semGuardar = false,
+  ) {
+    const anexo = midia ? await midia.baixar() : undefined;
+    const imagem = anexo && midia?.tipo === 'imagem' ? anexo : undefined;
+    const resultado: any =
+      imagem && semGuardar
+        ? await this.chatService.sendMessageWithImages(texto || 'Analise esta imagem da área da saúde e forneça informações relevantes.', [imagem], history)
+        : await this.chatService.sendMessageStream({
+            message: texto || undefined,
+            images: imagem ? [imagem] : undefined,
+            audio: anexo && midia?.tipo === 'audio' ? anexo : undefined,
+            history,
+            clienteMasterId: dono,
+          });
+    const { resposta, tokens } =
+      'response' in resultado ? { resposta: resultado.response as string, tokens: resultado.tokensUsed as number } : await this.lerStream(resultado);
+    if (!resposta.trim()) throw new Error('IA sem resposta');
+    const transcricao: string | undefined = resultado.transcription;
+    return {
+      resposta,
+      tokens,
+      transcricao,
+      pergunta: transcricao || texto || '[Imagem enviada]',
+      imageUrls: resultado.imageUrls as string[] | undefined,
+      anexo,
+    };
   }
 
   // Como no site: a foto mandada no chat fica na galeria da pessoa. Galeria cheia não atrapalha a resposta.
@@ -317,15 +330,6 @@ export class WhatsAppChatService {
     const inicio = new Date(fim);
     inicio.setMonth(inicio.getMonth() - 1);
     return (await this.chatService.getTotalTokensByUserInPeriod(userId, inicio, fim)) >= limite;
-  }
-
-  /** Perguntas já feitas pela conta, somando site e WhatsApp. */
-  private async usosGratis(userId: string): Promise<number> {
-    return this.mensagens
-      .createQueryBuilder('m')
-      .innerJoin('m.conversation', 'c')
-      .where('c.user_id = :userId AND m.role = :role', { userId, role: 'user' })
-      .getCount();
   }
 
   // Nomes e preços ficam na tela do site, que escolhe quais planos mostrar.
@@ -392,13 +396,9 @@ export class WhatsAppChatService {
       await this.meta.enviar(telefone, { texto: `*${titulo}*\n\nSeu plano vale aqui também. Pode perguntar por texto, voz ou imagem.` });
       return;
     }
-    const restam = Math.max(0, LIMITE_GRATIS - (await this.usosGratis(userId)));
-    await this.meta.enviar(
-      telefone,
-      restam
-        ? { texto: `*${titulo}*\n\nVocê tem ${plural(restam)}. Pode perguntar por texto, voz ou imagem.` }
-        : this.planos(`${titulo} Suas interações grátis já acabaram. Escolha um plano para continuar, sem pressa.`),
-    );
+    await this.meta.enviar(telefone, {
+      texto: `*${titulo}*\n\nVocê tem perguntas grátis todo dia, somando site e WhatsApp. Pode perguntar por texto, voz ou imagem.`,
+    });
   }
 
   async conexao(userId: string) {
@@ -408,7 +408,6 @@ export class WhatsAppChatService {
       numero: this.meta.numero,
       conectado: Boolean(contato),
       finalTelefone: contato?.telefone.slice(-4) ?? null,
-      usosGratis: await this.usosGratis(userId),
     };
   }
 
