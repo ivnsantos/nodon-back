@@ -14,6 +14,7 @@ import * as bcrypt from 'bcryptjs';
 import { Assinatura } from './entities/assinatura.entity';
 import { Recorrencia } from './entities/recorrencia.entity';
 import { Cobranca } from './entities/cobranca.entity';
+import { PLANOS_CHAT_IDS } from '../planos/planos-chat';
 import { Cupom } from '../cupons/entities/cupom.entity';
 import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import { CreateSimpleSubscriptionDto } from './dto/create-simple-subscription.dto';
@@ -3221,11 +3222,7 @@ export class AssinaturasService {
     // Planos de teste: cobrança fake imediata
     // Plano Estudante: cobrança real imediata
     // Planos normais: sem cobrança no checkout; recorrência cobra em 5 dias
-    const planosEstudanteIds = [
-      '3aa6ec3e-be03-41f4-a0e6-46b52e4f1da7', // Plano Estudante
-      '1503826a-ee30-4fa9-9955-c77d11fe44ed', // Plano Estudante PRO
-    ];
-    const isPlanoEstudante = planosEstudanteIds.includes(checkoutDto.planoId);
+    const isPlanoEstudante = PLANOS_CHAT_IDS.includes(checkoutDto.planoId);
     let paymentResult: any = null;
 
     if (isPlanoEstudante && checkoutDto.billingType === 'CREDIT_CARD') {
@@ -3562,15 +3559,20 @@ export class AssinaturasService {
         });
         return {
           statusCode: 200,
-          message: 'Assinatura criada com sucesso! Período grátis de 5 dias ativado.',
+          message: isPlanoEstudante
+            ? 'Pagamento aprovado e assinatura criada com sucesso!'
+            : 'Assinatura criada com sucesso! Período grátis de 5 dias ativado.',
           data: {
             assinatura: this.toResponseDto(savedSubscription),
-            periodoGratis: {
-              ativo: true,
-              diasRestantes: 5,
-              primeiraCobranca: nextDueDateString,
-              mensagem: 'A primeira cobrança será processada automaticamente após 5 dias.',
-            },
+            // Planos de chat são cobrados na hora da compra: não têm período grátis
+            ...(!isPlanoEstudante && {
+              periodoGratis: {
+                ativo: true,
+                diasRestantes: 5,
+                primeiraCobranca: nextDueDateString,
+                mensagem: 'A primeira cobrança será processada automaticamente após 5 dias.',
+              },
+            }),
           },
           pagarMeCustomerId: pagarMeCustomerId,
         };
