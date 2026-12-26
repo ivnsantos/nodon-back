@@ -1,27 +1,19 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { JwtModule } from '@nestjs/jwt';
+import { randomBytes } from 'crypto';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { JwtAdminGuard } from './guards/jwt-admin.guard';
-import { UserBase } from '../users/entities/user-base.entity';
-import { Assinatura } from '../assinaturas/entities/assinatura.entity';
-import { Recorrencia } from '../assinaturas/entities/recorrencia.entity';
-import { JwtModule } from '@nestjs/jwt';
+import { PainelService } from './painel.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([
-      UserBase,
-      Assinatura,
-      Recorrencia,
-    ]),
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'your-secret-key',
-      signOptions: { expiresIn: '24h' },
+    JwtModule.registerAsync({
+      // Sem JWT_SECRET ninguém entra: a chave sorteada não serve para assinar nada fora daqui
+      useFactory: () => ({ secret: process.env.JWT_SECRET || randomBytes(32).toString('hex'), signOptions: { expiresIn: '24h' } }),
     }),
   ],
   controllers: [AdminController],
-  providers: [AdminService, JwtAdminGuard],
-  exports: [AdminService],
+  providers: [AdminService, PainelService, JwtAdminGuard],
 })
 export class AdminModule {}

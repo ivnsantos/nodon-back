@@ -1,62 +1,37 @@
-import { Controller, Post, Get, UseGuards, Request, Body, HttpException, HttpStatus } from '@nestjs/common';
-import { JwtAdminGuard } from './guards/jwt-admin.guard';
+import { Body, Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { LoginAdminDto } from './dto/login-admin.dto';
+import { JwtAdminGuard } from './guards/jwt-admin.guard';
+import { PainelService } from './painel.service';
 
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly painel: PainelService,
+  ) {}
 
   @Post('login')
-  async login(@Body() loginAdminDto: LoginAdminDto) {
-    try {
-      console.log('🔐 Login request received:', loginAdminDto);
-      return await this.adminService.login(loginAdminDto);
-    } catch (error) {
-      console.error('❌ Login error:', error);
-      throw new HttpException(error.message, HttpStatus.UNAUTHORIZED);
-    }
+  login(@Body() dados: LoginAdminDto, @Req() req: any) {
+    const ip = String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || req.ip).split(',')[0].trim();
+    return this.adminService.login(dados, ip);
   }
 
-  @Get('dashboard')
+  @Get('resumo')
   @UseGuards(JwtAdminGuard)
-  async getDashboard(@Request() req) {
-    console.log('🔍 Dashboard endpoint - User from request:', req.user);
-    try {
-      return await this.adminService.getDashboard();
-    } catch (error) {
-      throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
-    }
+  resumo() {
+    return this.painel.resumo();
   }
 
-  @Get('users')
+  @Get('contas')
   @UseGuards(JwtAdminGuard)
-  async getAllUsers(@Request() req) {
-    console.log('🔍 Users endpoint - User from request:', req.user);
-    try {
-      return await this.adminService.getAllUsers();
-    } catch (error) {
-      throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
-    }
+  contas(@Query() q: any) {
+    return this.painel.contas(q);
   }
 
-  @Get('assinaturas')
+  @Get('pagamentos')
   @UseGuards(JwtAdminGuard)
-  async getAssinaturas() {
-    try {
-      return await this.adminService.getAssinaturas();
-    } catch (error) {
-      throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
-    }
-  }
-
-  @Get('recorrencias')
-  @UseGuards(JwtAdminGuard)
-  async getRecorrencias() {
-    try {
-      return await this.adminService.getRecorrencias();
-    } catch (error) {
-      throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
-    }
+  pagamentos(@Query() q: any) {
+    return this.painel.pagamentos(q);
   }
 }
